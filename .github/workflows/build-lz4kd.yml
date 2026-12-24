@@ -1,0 +1,236 @@
+name: Build Mi17 LZ4KD Kernel
+
+# 自建 GitHub Actions：复刻 Kokuban 裸 make 链路，把内置的 LZ4KD zram 后端编译进
+# 内核 Image，并打包成 AnyKernel3 可刷 zip。
+# 适配机型：小米 17 Pro（pandora / 25098PN5AC，SM8850，6.12.69-android16 KMI6）。
+
+on:
+  workflow_dispatch:
+    inputs:
+      jobs:
+        description: '并行编译任务数（留空自动按 CPU 数）'
+        required: false
+        default: ''
+  push:
+    branches: [ main ]
+    paths:
+      - 'drivers/block/zram/**'
+      - 'arch/arm64/configs/gki_defconfig'
+      - '.github/workflows/build-lz4kd.yml'
+
+jobs:
+  build:
+    name: Build Image + AnyKernel3 zip
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    env:
+      # ---- mi17_sm8850 项目参数（对应 Kokuban projects.json）----
+      DEFCONFIG: gki_defconfig
+      EXPECTED_KERNEL_VERSION: 6.12.69
+      TOOLCHAIN_DIR: toolchain
+      ANYKERNEL_REPO: https://github.com/YuzakiKokuban/AnyKernel3.git
+      ANYKERNEL_BRANCH: master
+      ZIP_PREFIX: Mi17_Kernel
+
+    steps:
+      - name: Maximize build space
+        uses: easimon/maximize-build-space@master
+        with:
+          swap-size-mb: 8192
+          root-reserve-mb: 16384
+          temp-reserve-mb: 2048
+          remove-dotnet: 'true'
+          remove-android: 'true'
+          remove-haskell: 'true'
+          remove-codeql: 'true'
+
+      - name: Checkout kernel source
+        uses: actions/checkout@v4
+        with:
+          path: kernel_source
+          submodules: recursive
+
+      - name: Install host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3 patch build-essential libncurses5-dev bc bison \
+            flex libssl-dev p7zip-full pigz lz4 cpio curl libelf-dev dwarves jq lld pahole \
+            libdw-dev binutils-aarch64-linux-gnu binutils-arm-linux-gnueabi gcc-arm-linux-gnueabi \
+            wget unzip zip tar xz-utils
+
+      - name: Download and extract toolchain
+        working-directory: kernel_source
+        run: |
+          set -e
+          mkdir -p ../toolchain_dl ../$TOOLCHAIN_DIR
+          cd ../toolchain_dl
+
+          # clang 19 r536225 / rust 1.82 / build-tools / bindgen 0.69.5
+          wget -q -O clang.zip    "https://github.com/cctv18/oneplus_sm8650_toolchain/releases/download/LLVM-Clang19-r536225/clang-r536225.zip"
+          wget -q -O rust.zip     "https://github.com/cctv18/oneplus_sm8650_toolchain/releases/download/LLVM-Clang19-r536225/rust.zip"
+          wget -q -O build-tools.zip "https://github.com/cctv18/oneplus_sm8650_toolchain/releases/download/LLVM-Clang19-r536225/build-tools.zip"
+          wget -q -O bindgen.tar.xz "https://github.com/rust-lang/rust-bindgen/releases/download/v0.69.5/bindgen-cli-x86_64-unknown-linux-gnu.tar.xz"
+
+          TC=../$TOOLCHAIN_DIR
+          for z in clang.zip rust.zip build-tools.zip; do unzip -o -q "$z" -d "$TC"; done
+          tar -xf bindgen.tar.xz -C "$TC"
+
+          chmod -R +x "$TC/bin" 2>/dev/null || true
+          chmod -R +x "$TC/build-tools/bin" 2>/dev/null || true
+          chmod +x "$TC"/bindgen-cli-*/bindgen 2>/dev/null || true
+
+          echo "=== toolchain layout ==="
+          ls -la "$TC"
+          echo "clang:   $($TC/bin/clang --version 2>/dev/null | head -n1 || echo MISSING)"
+          echo "rustc:   $($TC/bin/rustc -V 2>/dev/null || echo MISSING)"
+          echo "bindgen: $(command -v bindgen || ls "$TC"/bindgen-cli-*/bindgen 2>/dev/null || echo MISSING)"
+
+      - name: Build kernel Image
+        working-directory: kernel_source
+        env:
+          TC: ${{ github.workspace }}/toolchain
+        run: |
+          set -e
+          JOBS="${{ github.event.inputs.jobs || '' }}"
+          [ -z "$JOBS" ] && JOBS="$(nproc)"
+
+          export PATH="$TC/bin:$TC/build-tools/bin:$TC/bindgen-cli-x86_64-unknown-linux-gnu:$PATH"
+          export ARCH=arm64 SUBARCH=arm64
+          export CLANG_TRIPLE=aarch64-linux-gnu-
+          export CROSS_COMPILE=aarch64-linux-gnu-
+          export CROSS_COMPILE_COMPAT=arm-linux-gnueabi-
+          export TARGET_SOC=sm8850
+          export RUSTC=rustc HOSTRUSTC=rustc BINDGEN=bindgen
+          export LIBCLANG_PATH="$TC/lib"
+          export PAGE_SIZE=4096
+          export KBUILD_GENDWARFKSYMS_STABLE=1
+          export KBUILD_BUILD_USER=build-user
+          export KBUILD_BUILD_HOST=build-host
+          export IN_KERNEL_MODULES=1
+          export DO_NOT_STRIP_MODULES=1
+          export LC_ALL=C TZ=Asia/Hong_Kong
+          export LOCALVERSION_AUTO=n
+
+          # GKI 6.12 编译标志（对齐上游 Kokuban CI）
+          MAP="$GITHUB_WORKSPACE"
+          export KCFLAGS="-O2 -pipe -Wno-error -fno-stack-protector -no-canonical-prefixes -D__ANDROID_COMMON_KERNEL__ -fdebug-prefix-map=$MAP=. -fmacro-prefix-map=$MAP=. -ffile-prefix-map=$MAP=."
+          export KCPPFLAGS="$KCFLAGS"
+
+          # GKI 准备：放空保护清单与 scmversion，避免 Kbuild/版本号相关报错
+          : > protected_module_names_list
+          : > protected_exports_list
+          : > .scmversion
+
+          MAKE_ARGS="O=out ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 LD=ld.lld HOSTLD=ld.lld \
+            AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump OBJSIZE=llvm-size \
+            READELF=llvm-readelf STRIP=llvm-strip BINDGEN=bindgen TARGET_SOC=sm8850 \
+            LOCALVERSION_AUTO=n RUSTC=rustc HOSTRUSTC=rustc CC=clang HOSTCC=clang"
+
+          source ./_setup_env.sh 2>/dev/null || true
+
+          echo "=== apply defconfig: $DEFCONFIG ==="
+          make $MAKE_ARGS "$DEFCONFIG"
+
+          echo "=== kernelversion ==="
+          make $MAKE_ARGS -s kernelversion || true
+
+          echo "=== build Image (-j$JOBS) ==="
+          make $MAKE_ARGS -j"$JOBS" Image
+
+          echo "=== artifacts ==="
+          ls -la out/arch/arm64/boot/ || true
+
+      - name: Package AnyKernel3 zip
+        working-directory: kernel_source
+        run: |
+          set -e
+          cd ..
+          git clone --depth=1 -b "$ANYKERNEL_BRANCH" "$ANYKERNEL_REPO" AnyKernel3
+
+          # ---- 按 canoe 配置渲染 anykernel.sh（设备 pandora / boot 槽位 / split_boot）----
+          python3 - <<'PY'
+          import pathlib
+          ak = pathlib.Path("AnyKernel3/anykernel.sh")
+          text = ak.read_text()
+
+          def replace_between(s, start, end, repl):
+                i = s.find(start)
+                if i < 0:
+                    raise SystemExit("marker not found: " + start)
+                i += len(start)
+                j = s.find(end, i)
+                if j < 0:
+                    raise SystemExit("marker not found: " + end)
+                return s[:i] + repl + s[j:]
+
+          def repl_prefix(s, prefix, repl):
+                lines = s.splitlines(keepends=True)
+                for k, l in enumerate(lines):
+                    if l.lstrip().startswith(prefix):
+                        lines[k] = repl
+                        break
+                return "".join(lines)
+
+          devices = ["nezha", "popsicle", "pandora", "pudding"]
+          prop_lines = [
+              "kernel.string=Xiaomi17-Kokuban-LZ4KD",
+              "do.devicecheck=1",
+              "do.modules=0",
+              "do.systemless=0",
+              "do.cleanup=1",
+              "do.cleanuponabort=0",
+          ]
+          prop_lines += ["device.name%d=%s" % (i + 1, d) for i, d in enumerate(devices)]
+          prop_lines += ["device.name5=", "supported.versions=",
+                         "supported.patchlevels=", "supported.vendorpatchlevels="]
+          props = "\n".join(prop_lines)
+
+          # 1) 整段替换 properties() 块
+          text = replace_between(text, "properties() { '\n", "'; } # end properties",
+                                 "\n" + props + "\n")
+
+          # 2) 前缀替换 boot shell 变量
+          text = repl_prefix(text, "BLOCK=", "BLOCK=/dev/block/by-name/boot;\n")
+          text = repl_prefix(text, "IS_SLOT_DEVICE=", "IS_SLOT_DEVICE=1;\n")
+          text = repl_prefix(text, "RAMDISK_COMPRESSION=", "RAMDISK_COMPRESSION=auto;\n")
+          text = repl_prefix(text, "PATCH_VBMETA_FLAG=", "PATCH_VBMETA_FLAG=auto;\n")
+
+          # 3) 整段替换 boot install 段：split_boot / flash_boot
+          boot_section = "\n".join([
+              "split_boot; # use split_boot to skip ramdisk unpack, e.g. for devices with init_boot ramdisk",
+              "",
+              "flash_boot; # use flash_boot to skip ramdisk repack, e.g. for devices with init_boot ramdisk",
+          ])
+          text = replace_between(text, "# boot install\n", "## end boot install",
+                                 boot_section + "\n")
+
+          ak.write_text(text)
+          print("=== anykernel.sh properties ===")
+          for line in text.splitlines():
+              if any(x in line for x in ["kernel.string", "device.name", "BLOCK=",
+                                          "IS_SLOT_DEVICE", "do.modules",
+                                          "do.systemless", "split_boot", "flash_boot"]):
+                  print(line)
+          PY
+
+          # 拷内核镜像
+          cp kernel_source/out/arch/arm64/boot/Image AnyKernel3/Image
+
+          # 打包（时间戳固定，保证可复现）
+          VER="$(make -C kernel_source -s kernelversion 2>/dev/null || echo 6.12.69)"
+          STAMP="$(git -C kernel_source rev-parse --short=12 HEAD 2>/dev/null || echo local)"
+          ZIP="${ZIP_PREFIX}_${VER}-${STAMP}.zip"
+          cd AnyKernel3
+          zip -r9 "../$ZIP" . -x '.git/*'
+          cd ..
+          echo "ZIP=$ZIP" >> "$GITHUB_ENV"
+          ls -la "$ZIP"
+
+      - name: Upload kernel zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ZIP_PREFIX }}_LZ4KD
+          path: ${{ github.workspace }}/${{ env.ZIP }}
+          if-no-files-found: error
