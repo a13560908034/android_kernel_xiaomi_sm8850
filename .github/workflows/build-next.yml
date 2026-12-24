@@ -229,12 +229,20 @@ jobs:
           echo "=== build SUSFS standalone LKM (ext tree) ==="
           SUSFS_EXT="$GITHUB_WORKSPACE/susfs_ext"
           if [ -d "$SUSFS_EXT" ]; then
+            # 外模块标准前置：准备模块头/module.lds/符号表（对齐官方 DDK 的 KDIR 环境）。
+            make $MAKE_ARGS modules_prepare
             # 内建 vmlinux 生成的符号表喂给外模块 modpost，解析已导出符号。
             [ -f out/vmlinux.symvers ] && cp out/vmlinux.symvers out/Module.symvers
             # 未导出符号由 ksud/susfs_insmod 加载前按 kallsyms 绝对重定位填充，modpost 放宽为警告。
-            make $MAKE_ARGS KBUILD_MODPOST_WARN=1 M="$SUSFS_EXT" modules
+            make $MAKE_ARGS KBUILD_MODPOST_WARN=1 M="$SUSFS_EXT" modules || MOD_FAIL=1
             echo "=== SUSFS ko 产物 ==="
             find out "$SUSFS_EXT" -name 'susfs_guard_lkm.ko' -print
+            echo "=== 诊断：modules.order / 准备产物 ==="
+            echo "--- $SUSFS_EXT/modules.order ---"; cat "$SUSFS_EXT/modules.order" 2>/dev/null || echo "缺失"
+            echo "--- out/scripts/module.lds ---"; ls -la out/scripts/module.lds 2>/dev/null || echo "缺失"
+            echo "--- module-common.o ---"; find out "$SUSFS_EXT" -name 'module-common.o' -print
+            echo "--- .mod.o ---"; find out "$SUSFS_EXT" -name '*.mod.o' -print | head
+            [ -z "$MOD_FAIL" ] || exit 1
           else
             echo "::warning::树外 susfs_ext 缺失，susfs 模块未编译"
           fi
