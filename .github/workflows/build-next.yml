@@ -127,19 +127,19 @@ jobs:
           grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig \
             || sed -i '/endmenu/i\source "drivers/kernelsu/Kconfig"' drivers/Kconfig
 
-          # ---------- 2. SUSFS 保持官方独立 LKM，不内建进 vmlinux ----------
-          # 首跑实测：把 susfs 目录内建（obj-y）后，其自带的 patch_memory / symbol_resolver /
-          # lsm_hook 副本与主 KSU 同名符号重复，ld.lld 报 12 个 duplicate symbol 链接失败。
-          # Next 官方形态即 KSU + susfs 双 .ko（CONFIG_KSU=m，ddk build），susfs 本就是独立模块。
-          # 这里不把 susfs/ 挂进主 Kbuild、不改其 Makefile 的 obj-m；susfs 副本不进 vmlinux.a，
-          # 重复符号消除。susfs_guard_lkm.ko 后续由独立 M= 模块构建单独产出并随包分发。
-          SUSFS_DIR="$KSU_SRC/susfs"
-          if [ -d "$SUSFS_DIR" ]; then
-            echo "=== susfs kept as standalone LKM (not built-in) ==="
-            grep -n "obj-m += susfs_guard_lkm" "$SUSFS_DIR/Makefile"
-          else
-            echo "::warning::Next 仓未找到 kernel/susfs"
-          fi
+          # ---------- 2. SUSFS 独立 LKM，放到内核树外目录（复刻官方 DDK M= 树外布局）----------
+          # 首跑实测：susfs 内进 vmlinux 与主 KSU 重复符号；次跑把它留在树内 drivers/kernelsu/susfs
+          # 再用 M= 当 EXTMOD，modfinal 找不到 .ko 规则（树内目录/EXTMOD 身份混用，extmod_prefix
+          # 与 modules.order 路径错位）。官方 DDK 命令为 `make -C $KDIR M=$PWD modules`，susfs 对
+          # 准备好的 KDIR 是树外目录。这里把 susfs 移到 kernel_source 之外的独立目录，M= 指向它。
+          rm -rf drivers/kernelsu/susfs
+          SUSFS_EXT="$GITHUB_WORKSPACE/susfs_ext"
+          mkdir -p "$SUSFS_EXT"
+          cp -a KernelSU-Next/kernel/susfs/. "$SUSFS_EXT/"
+          echo "=== susfs standalone ext module dir: $SUSFS_EXT ==="
+          grep -n "obj-m += susfs_guard_lkm" "$SUSFS_EXT/Makefile"
+          echo "=== susfs_ext 顶层 ==="
+          ls "$SUSFS_EXT" | head
 
           echo "=== KernelSU-Next integration done ==="
           ls -l drivers/kernelsu KernelSU-Next/kernel
@@ -224,22 +224,19 @@ jobs:
           echo "=== artifacts ==="
           ls -la out/arch/arm64/boot/ || true
 
-          # ---------- 独立编译 SUSFS 独立 LKM（不进 vmlinux，单独出 .ko）----------
-          # susfs 为官方独立模块（obj-m），自带自包含工具副本；内进 vmlinux 会与主 KSU
-          # 重复符号。这里用已配置好的 out/ 内核树以 M= 外模块方式单独编出 susfs_guard_lkm.ko。
-          echo "=== build SUSFS standalone LKM ==="
-          SUSFS_SRC="$(pwd)/drivers/kernelsu/susfs"
-          if [ -d "$SUSFS_SRC" ]; then
+          # ---------- 独立编译 SUSFS 独立 LKM（树外 M=，不进 vmlinux，单独出 .ko）----------
+          # 复刻官方 DDK：KDIR=本源码树（O=out 配置），susfs 为树外 M= 目录。
+          echo "=== build SUSFS standalone LKM (ext tree) ==="
+          SUSFS_EXT="$GITHUB_WORKSPACE/susfs_ext"
+          if [ -d "$SUSFS_EXT" ]; then
             # 内建 vmlinux 生成的符号表喂给外模块 modpost，解析已导出符号。
             [ -f out/vmlinux.symvers ] && cp out/vmlinux.symvers out/Module.symvers
-            # susfs 的部分导入符号内核未导出（init_mm/memstart_addr/stop_machine 等），
-            # 按官方设计由 ksud/susfs_insmod 加载前用 kallsyms 地址绝对重定位填充；
-            # 编译期 modpost 不把这些未定义引用当致命错误，放宽为警告后出 .ko。
-            make $MAKE_ARGS KBUILD_MODPOST_WARN=1 M="$SUSFS_SRC" modules
+            # 未导出符号由 ksud/susfs_insmod 加载前按 kallsyms 绝对重定位填充，modpost 放宽为警告。
+            make $MAKE_ARGS KBUILD_MODPOST_WARN=1 M="$SUSFS_EXT" modules
             echo "=== SUSFS ko 产物 ==="
-            find out "$SUSFS_SRC" -name 'susfs_guard_lkm.ko' -print
+            find out "$SUSFS_EXT" -name 'susfs_guard_lkm.ko' -print
           else
-            echo "::warning::Next 仓未找到 drivers/kernelsu/susfs，susfs 模块未编译"
+            echo "::warning::树外 susfs_ext 缺失，susfs 模块未编译"
           fi
 
       - name: Package AnyKernel3 zip
@@ -322,7 +319,7 @@ jobs:
           cp kernel_source/out/arch/arm64/boot/Image AnyKernel3/Image
 
           # ---- 打入 SUSFS 独立模块（susfs_guard_lkm.ko）----
-          SUSFS_KO="$(find kernel_source/out kernel_source/drivers/kernelsu/susfs -name 'susfs_guard_lkm.ko' 2>/dev/null | head -1)"
+          SUSFS_KO="$(find kernel_source/out susfs_ext -name 'susfs_guard_lkm.ko' 2>/dev/null | head -1)"
           if [ -n "$SUSFS_KO" ]; then
             mkdir -p AnyKernel3/modules/system/lib/modules
             cp "$SUSFS_KO" AnyKernel3/modules/system/lib/modules/
