@@ -224,6 +224,19 @@ jobs:
           echo "=== artifacts ==="
           ls -la out/arch/arm64/boot/ || true
 
+          # ---------- 独立编译 SUSFS 独立 LKM（不进 vmlinux，单独出 .ko）----------
+          # susfs 为官方独立模块（obj-m），自带自包含工具副本；内进 vmlinux 会与主 KSU
+          # 重复符号。这里用已配置好的 out/ 内核树以 M= 外模块方式单独编出 susfs_guard_lkm.ko。
+          echo "=== build SUSFS standalone LKM ==="
+          SUSFS_SRC="$(pwd)/drivers/kernelsu/susfs"
+          if [ -d "$SUSFS_SRC" ]; then
+            make $MAKE_ARGS M="$SUSFS_SRC" modules
+            echo "=== SUSFS ko 产物 ==="
+            find out "$SUSFS_SRC" -name 'susfs_guard_lkm.ko' -print
+          else
+            echo "::warning::Next 仓未找到 drivers/kernelsu/susfs，susfs 模块未编译"
+          fi
+
       - name: Package AnyKernel3 zip
         working-directory: kernel_source
         run: |
@@ -259,7 +272,7 @@ jobs:
           prop_lines = [
               "kernel.string=Xiaomi17-Kokuban-Next-SUSFS",
               "do.devicecheck=1",
-              "do.modules=0",
+              "do.modules=1",
               "do.systemless=0",
               "do.cleanup=1",
               "do.cleanuponabort=0",
@@ -302,6 +315,17 @@ jobs:
           PY
 
           cp kernel_source/out/arch/arm64/boot/Image AnyKernel3/Image
+
+          # ---- 打入 SUSFS 独立模块（susfs_guard_lkm.ko）----
+          SUSFS_KO="$(find kernel_source/out kernel_source/drivers/kernelsu/susfs -name 'susfs_guard_lkm.ko' 2>/dev/null | head -1)"
+          if [ -n "$SUSFS_KO" ]; then
+            mkdir -p AnyKernel3/modules/system/lib/modules
+            cp "$SUSFS_KO" AnyKernel3/modules/system/lib/modules/
+            echo "=== bundled SUSFS module: $SUSFS_KO ==="
+            ls -la AnyKernel3/modules/system/lib/modules/
+          else
+            echo "::warning::susfs_guard_lkm.ko 未找到，包内将不含 SUSFS 模块"
+          fi
 
           VER="$(make -C kernel_source -s kernelversion 2>/dev/null || echo 6.12.69)"
           STAMP="$(git -C kernel_source rev-parse --short=12 HEAD 2>/dev/null || echo local)"
