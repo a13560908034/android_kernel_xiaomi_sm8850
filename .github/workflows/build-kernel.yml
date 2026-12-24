@@ -131,6 +131,11 @@ jobs:
           patch -p1 --batch --fuzz=0 \
             -i "$SUSFS_REF/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch" -d KernelSU
 
+          # 兜底：内建挂载下 KSU_KERNEL_DIR/$(src) 可能未把 include/ 展开进 -I，
+          # 用源码绝对路径显式注入头文件搜索目录（klog.h / uapi/app_profile.h / ksu.h）。
+          KSU_SRC="$(pwd)/KernelSU/kernel"
+          printf '\nccflags-y += -I%s -I%s/include\n' "$KSU_SRC" "$KSU_SRC" >> "$KSU_SRC/Kbuild"
+
           # ---------- 4. 小米树本地适配补丁（先 dry-run 校验）----------
           patch -p1 --batch --fuzz=0 --dry-run -i kokuban/patches/susfs-mi17.patch
           patch -p1 --batch --fuzz=0 -i kokuban/patches/susfs-mi17.patch
@@ -227,7 +232,7 @@ jobs:
           make $MAKE_ARGS -s kernelversion || true
 
           echo "=== build Image (-j$JOBS) ==="
-          make $MAKE_ARGS -j"$JOBS" Image
+          make V=1 $MAKE_ARGS -j"$JOBS" Image
 
           echo "=== artifacts ==="
           ls -la out/arch/arm64/boot/ || true
