@@ -103,26 +103,43 @@ jobs:
         run: |
           set -e
 
-          # ---------- 1. 克隆 KernelSU-Next 并接入 drivers ----------
+          # ---------- 1. 克隆 KernelSU-Next，实体拷入 drivers/kernelsu（不用符号链接）----------
           if [ ! -d KernelSU-Next ]; then
             git clone --depth 1 -b "$KSU_REF" "https://github.com/$KSU_REPO" KernelSU-Next
           fi
-          ln -sf "$(realpath --relative-to=drivers KernelSU-Next/kernel)" drivers/kernelsu
+          rm -rf drivers/kernelsu
+          mkdir -p drivers/kernelsu
+          cp -a KernelSU-Next/kernel/. drivers/kernelsu/
+          # kernel/include/uapi 指向仓根 ../../uapi 的符号链接，需一并拷入保持链接有效。
+          cp -a KernelSU-Next/uapi drivers/kernelsu/uapi
+          KSU_SRC="$(pwd)/drivers/kernelsu"
+
+          # Next 的 KSU_KERNEL_DIR 是 ifneq/else-if 条件链（非 ifndef 守卫），顶部注入会被覆盖；
+          # 这里把条件块内所有 KSU_KERNEL_DIR 赋值统一替换为绝对路径，保证内建挂载下路径可达。
+          sed -i 's|^KSU_KERNEL_DIR := .*|KSU_KERNEL_DIR := '"$KSU_SRC"'|' "$KSU_SRC/Kbuild"
+          printf '\nccflags-y += -I%s -I%s/include\n' "$KSU_SRC" "$KSU_SRC" >> "$KSU_SRC/Kbuild"
+
+          # 禁用 preinit runner：内建挂载下独立 CFLAGS 的 KSU_KERNEL_DIR 解析为空，
+          # runner.elf 生成失败连带 blob.S .incbin 报错；走官方 else 分支（KSU_NO_PREINIT）。
+          sed -i 's|ifneq ($(wildcard $(KSU_UAPI_INC)/linux/unistd.h),)|ifneq (,)|' "$KSU_SRC/Kbuild"
+
           grep -q 'kernelsu' drivers/Makefile || printf 'obj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
           grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig \
             || sed -i '/endmenu/i\source "drivers/kernelsu/Kconfig"' drivers/Kconfig
 
           # ---------- 2. 把 Next 自带 susfs 目录挂进内建构建 ----------
           # Next 官方 susfs 为独立 LKM（obj-m）；内建模式改为 obj-y，由父级 Kbuild 遍历。
-          SUSFS_DIR="KernelSU-Next/kernel/susfs"
+          SUSFS_DIR="$KSU_SRC/susfs"
           if [ -d "$SUSFS_DIR" ]; then
             # susfs/Makefile: obj-m -> obj-y
             sed -i 's/^obj-m += susfs_guard_lkm.o/obj-y += susfs_guard_lkm.o/' "$SUSFS_DIR/Makefile"
+            # HooKern 头文件相对变量路径在 out/ 内建挂载下断裂，改为绝对路径。
+            sed -i 's|^ccflags-y += -I$(or $(srcroot),$(if $(filter /%,$(src)),$(src),$(srctree)/$(src)))/HooKern|ccflags-y += -I'"$SUSFS_DIR"'/HooKern|' "$SUSFS_DIR/Makefile"
             # 父级 Kbuild 挂 susfs/ 子目录（幂等）
-            grep -q 'susfs/' KernelSU-Next/kernel/Kbuild \
-              || printf 'obj-$(CONFIG_KSU) += susfs/\n' >> KernelSU-Next/kernel/Kbuild
+            grep -q 'susfs/' "$KSU_SRC/Kbuild" \
+              || printf 'obj-$(CONFIG_KSU) += susfs/\n' >> "$KSU_SRC/Kbuild"
             echo "=== susfs built-in mount ==="
-            grep -n "obj-y += susfs\|obj-m += susfs" "$SUSFS_DIR/Makefile" KernelSU-Next/kernel/Kbuild
+            grep -n "obj-y += susfs\|obj-m += susfs\|HooKern" "$SUSFS_DIR/Makefile" "$KSU_SRC/Kbuild"
           else
             echo "::warning::Next 仓未找到 kernel/susfs，susfs 将不进内建"
           fi
