@@ -144,6 +144,13 @@ jobs:
           sed -i "1i KSU_KERNEL_DIR := $KSU_SRC" "$KSU_SRC/Kbuild"
           printf '\nccflags-y += -I%s -I%s/include\n' "$KSU_SRC" "$KSU_SRC" >> "$KSU_SRC/Kbuild"
 
+          # 禁用 preinit runner（嵌入 Image 的静态 nolibc 兜底二进制）：内建挂载下其
+          # 独立 CFLAGS 的 KSU_KERNEL_DIR 解析为空，runner.c 找不到 uapi/supercall.h，
+          # runner.elf 生成失败，连带 blob.S 的 .incbin runner.elf 报错。
+          # 翻转守卫为恒假，走官方 else 分支：编译加 -DKSU_NO_PREINIT，preinit.c 由
+          # 源码内置的 inline 空实现兜底，不再构建 runner.elf / blob.o。
+          sed -i 's|ifneq ($(wildcard $(KSU_UAPI_INC)/linux/unistd.h),)|ifneq (,)|' "$KSU_SRC/Kbuild"
+
           # ---------- 4. 小米树本地适配补丁（先 dry-run 校验）----------
           patch -p1 --batch --fuzz=0 --dry-run -i kokuban/patches/susfs-mi17.patch
           patch -p1 --batch --fuzz=0 -i kokuban/patches/susfs-mi17.patch
