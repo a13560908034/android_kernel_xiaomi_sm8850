@@ -230,7 +230,12 @@ jobs:
           echo "=== build SUSFS standalone LKM ==="
           SUSFS_SRC="$(pwd)/drivers/kernelsu/susfs"
           if [ -d "$SUSFS_SRC" ]; then
-            make $MAKE_ARGS M="$SUSFS_SRC" modules
+            # 内建 vmlinux 生成的符号表喂给外模块 modpost，解析已导出符号。
+            [ -f out/vmlinux.symvers ] && cp out/vmlinux.symvers out/Module.symvers
+            # susfs 的部分导入符号内核未导出（init_mm/memstart_addr/stop_machine 等），
+            # 按官方设计由 ksud/susfs_insmod 加载前用 kallsyms 地址绝对重定位填充；
+            # 编译期 modpost 不把这些未定义引用当致命错误，放宽为警告后出 .ko。
+            make $MAKE_ARGS KBUILD_MODPOST_WARN=1 M="$SUSFS_SRC" modules
             echo "=== SUSFS ko 产物 ==="
             find out "$SUSFS_SRC" -name 'susfs_guard_lkm.ko' -print
           else
