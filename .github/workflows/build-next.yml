@@ -7,8 +7,8 @@ name: Build Mi17 Kernel (KernelSU-Next + SUSFS + LZ4KD zram)
 # 说明（与官方 tiann 版 build-kernel.yml 的差异）：
 # - Root 仓为 KernelSU-Next/KernelSU-Next；SUSFS 由 Next 仓自带 kernel/susfs 源码提供，
 #   不再使用 susfs4ksu 的 10_enable / GKI 对接补丁（该补丁面向 tiann 内建结构，对 Next 冲突）。
-# - Next 的 susfs 官方是独立 LKM；本流水线按"内进 Image"适配：把 susfs 目录挂进内建构建。
-#   若首跑在 susfs 符号/编译处报错，需按报错把 susfs 回退为独立模块（LKM）构建。
+# - Next 的 susfs 官方是独立 LKM；首跑实测内建进 vmlinux 会与主 KSU 重复符号链接失败，
+#   故保持官方 obj-m 独立模块，不挂进主 Kbuild；susfs_guard_lkm.ko 后续由独立 M= 构建产出。
 # - zram LZ4KD 后端源码已随本仓库内置在 drivers/block/zram/。
 
 on:
@@ -98,7 +98,7 @@ jobs:
           echo "rustc:   $($TC/bin/rustc -V 2>/dev/null || echo MISSING)"
           echo "bindgen: $(command -v bindgen || ls "$TC"/bindgen-cli-*/bindgen 2>/dev/null || echo MISSING)"
 
-      - name: Integrate KernelSU-Next (incl. built-in SUSFS)
+      - name: Integrate KernelSU-Next (SUSFS as standalone LKM)
         working-directory: kernel_source
         run: |
           set -e
@@ -127,21 +127,18 @@ jobs:
           grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig \
             || sed -i '/endmenu/i\source "drivers/kernelsu/Kconfig"' drivers/Kconfig
 
-          # ---------- 2. 把 Next 自带 susfs 目录挂进内建构建 ----------
-          # Next 官方 susfs 为独立 LKM（obj-m）；内建模式改为 obj-y，由父级 Kbuild 遍历。
+          # ---------- 2. SUSFS 保持官方独立 LKM，不内建进 vmlinux ----------
+          # 首跑实测：把 susfs 目录内建（obj-y）后，其自带的 patch_memory / symbol_resolver /
+          # lsm_hook 副本与主 KSU 同名符号重复，ld.lld 报 12 个 duplicate symbol 链接失败。
+          # Next 官方形态即 KSU + susfs 双 .ko（CONFIG_KSU=m，ddk build），susfs 本就是独立模块。
+          # 这里不把 susfs/ 挂进主 Kbuild、不改其 Makefile 的 obj-m；susfs 副本不进 vmlinux.a，
+          # 重复符号消除。susfs_guard_lkm.ko 后续由独立 M= 模块构建单独产出并随包分发。
           SUSFS_DIR="$KSU_SRC/susfs"
           if [ -d "$SUSFS_DIR" ]; then
-            # susfs/Makefile: obj-m -> obj-y
-            sed -i 's/^obj-m += susfs_guard_lkm.o/obj-y += susfs_guard_lkm.o/' "$SUSFS_DIR/Makefile"
-            # HooKern 头文件相对变量路径在 out/ 内建挂载下断裂，改为绝对路径。
-            sed -i 's|^ccflags-y += -I$(or $(srcroot),$(if $(filter /%,$(src)),$(src),$(srctree)/$(src)))/HooKern|ccflags-y += -I'"$SUSFS_DIR"'/HooKern|' "$SUSFS_DIR/Makefile"
-            # 父级 Kbuild 挂 susfs/ 子目录（幂等）
-            grep -q 'susfs/' "$KSU_SRC/Kbuild" \
-              || printf 'obj-$(CONFIG_KSU) += susfs/\n' >> "$KSU_SRC/Kbuild"
-            echo "=== susfs built-in mount ==="
-            grep -n "obj-y += susfs\|obj-m += susfs\|HooKern" "$SUSFS_DIR/Makefile" "$KSU_SRC/Kbuild"
+            echo "=== susfs kept as standalone LKM (not built-in) ==="
+            grep -n "obj-m += susfs_guard_lkm" "$SUSFS_DIR/Makefile"
           else
-            echo "::warning::Next 仓未找到 kernel/susfs，susfs 将不进内建"
+            echo "::warning::Next 仓未找到 kernel/susfs"
           fi
 
           echo "=== KernelSU-Next integration done ==="
