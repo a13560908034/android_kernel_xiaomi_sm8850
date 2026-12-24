@@ -136,6 +136,8 @@ jobs:
           rm -rf drivers/kernelsu
           mkdir -p drivers/kernelsu
           cp -a KernelSU/kernel/. drivers/kernelsu/
+          # kernel/include/uapi 是指向仓根 ../../uapi 的符号链接，需一并拷入仓根 uapi 保持链接有效。
+          cp -a KernelSU/uapi drivers/kernelsu/uapi
           KSU_SRC="$(pwd)/drivers/kernelsu"
           # 顶部注入绝对 KSU_KERNEL_DIR（Kbuild 以 ifndef 守卫，据此跳过相对化），
           # 保证 preinit/runner.c 等 make 目标路径可达；并注入头文件绝对路径。
