@@ -224,8 +224,12 @@ jobs:
           export LOCALVERSION_AUTO=n
 
           # GKI 6.12 编译标志（对齐上游 Kokuban CI）
+          # -DKSU_NO_PREINIT 必须全局生效：补丁在 fs/exec.c 里用 #ifndef KSU_NO_PREINIT
+          # 包裹 preinit 挂钩调用；该宏只加在 drivers/kernelsu/ 目录时，内核树的 exec.c
+          # 拿不到宏，仍会引用 ksu_setup_preinit_file / ksu_preinit_handle_post_execveat
+          # 导致 vmlinux 链接 undefined symbol。全局加入后，exec.c 一并排除 preinit 挂钩。
           MAP="$GITHUB_WORKSPACE"
-          export KCFLAGS="-O2 -pipe -Wno-error -fno-stack-protector -no-canonical-prefixes -D__ANDROID_COMMON_KERNEL__ -fdebug-prefix-map=$MAP=. -fmacro-prefix-map=$MAP=. -ffile-prefix-map=$MAP=."
+          export KCFLAGS="-O2 -pipe -Wno-error -fno-stack-protector -no-canonical-prefixes -D__ANDROID_COMMON_KERNEL__ -DKSU_NO_PREINIT -fdebug-prefix-map=$MAP=. -fmacro-prefix-map=$MAP=. -ffile-prefix-map=$MAP=."
           export KCPPFLAGS="$KCFLAGS"
 
           # GKI 准备：放空保护清单与 scmversion，避免 Kbuild/版本号相关报错
