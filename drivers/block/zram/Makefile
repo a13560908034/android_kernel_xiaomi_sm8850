@@ -13,6 +13,6 @@ zram-$(CONFIG_ZRAM_BACKEND_DEFLATE)	+= backend_deflate.o
 zram-$(CONFIG_ZRAM_BACKEND_842)		+= backend_842.o
 zram-$(CONFIG_ZRAM_ANDROID_IOCTL)	+= zram_ioctl.o
 
-ccflags-y-$(CONFIG_ZRAM_BACKEND_LZ4KD)	+= -I$(src)/lz4kd -I$(src)/lz4kd/include -DLZ4K_DELTA -O3
+ccflags-y += -I$(src)/lz4kd -I$(src)/lz4kd/include -DLZ4K_DELTA -O3
 
 obj-$(CONFIG_ZRAM)	+=	zram.o
