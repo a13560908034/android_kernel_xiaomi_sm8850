@@ -122,22 +122,23 @@ jobs:
           cd ../susfs_ref
           git fetch --depth=1 origin "$SUSFS_REV"
           git checkout --detach "$SUSFS_REV"
+          SUSFS_REF="$(pwd)"
           cd ../kernel_source
 
           # ---------- 3. KSU 模块侧 SUSFS 对接补丁（先 dry-run 校验）----------
           patch -p1 --batch --fuzz=0 --dry-run \
-            -i ../susfs_ref/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch -d KernelSU
+            -i "$SUSFS_REF/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch" -d KernelSU
           patch -p1 --batch --fuzz=0 \
-            -i ../susfs_ref/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch -d KernelSU
+            -i "$SUSFS_REF/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch" -d KernelSU
 
           # ---------- 4. 小米树本地适配补丁（先 dry-run 校验）----------
           patch -p1 --batch --fuzz=0 --dry-run -i kokuban/patches/susfs-mi17.patch
           patch -p1 --batch --fuzz=0 -i kokuban/patches/susfs-mi17.patch
 
           # ---------- 5. 拷贝 SUSFS 内核侧源码 payload（补丁后覆盖，对齐上游顺序）----------
-          cp ../susfs_ref/kernel_patches/fs/susfs.c fs/
-          cp ../susfs_ref/kernel_patches/include/linux/susfs_def.h include/linux/
-          cp ../susfs_ref/kernel_patches/include/linux/susfs.h include/linux/
+          cp "$SUSFS_REF/kernel_patches/fs/susfs.c" fs/
+          cp "$SUSFS_REF/kernel_patches/include/linux/susfs_def.h" include/linux/
+          cp "$SUSFS_REF/kernel_patches/include/linux/susfs.h" include/linux/
 
           echo "=== KSU / SUSFS integration done ==="
           ls -l drivers/kernelsu fs/susfs.c include/linux/susfs.h
