@@ -48,7 +48,7 @@ jobs:
       # ---- SUSFS（susfs4ksu，锁定 commit）----
       SUSFS_REPO: https://gitlab.com/simonpunk/susfs4ksu.git
       SUSFS_BRANCH: gki-android16-6.12
-      SUSFS_REV: 9b0b13f069673b9b07b713a5c66977de4d62b175
+      SUSFS_REV: 89d77f3575e626ee6ad9f820de5b8ee24ca87951
 
     steps:
       - name: Maximize build space
