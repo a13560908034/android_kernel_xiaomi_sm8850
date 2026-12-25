@@ -11,6 +11,7 @@
 #include <linux/kthread.h>
 #include <linux/irq_work.h>
 #include <linux/tick.h>
+#include <uapi/linux/sched/types.h>
 #include <trace/hooks/sched.h>
 
 #define IOWAIT_BOOST_MIN	(SCHED_CAPACITY_SCALE / 8)
