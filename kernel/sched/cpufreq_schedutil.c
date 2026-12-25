@@ -6,6 +6,10 @@
  * Author: Rafael J. Wysocki <rafael.j.wysocki@intel.com>
  */
 
+#include <linux/cpufreq.h>
+#include <linux/sched.h>
+#include <linux/kthread.h>
+#include <linux/irq_work.h>
 #include <trace/hooks/sched.h>
 
 #define IOWAIT_BOOST_MIN	(SCHED_CAPACITY_SCALE / 8)
