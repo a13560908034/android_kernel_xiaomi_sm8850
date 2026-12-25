@@ -7,7 +7,6 @@
  */
 
 #include "sched.h"
-#include "ext.h"
 #include <linux/cpufreq.h>
 #include <linux/kthread.h>
 #include <linux/irq_work.h>
