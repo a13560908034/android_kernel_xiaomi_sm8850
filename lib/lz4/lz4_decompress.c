@@ -35,6 +35,10 @@
  **************************************/
 #include <linux/lz4.h>
 #include "lz4defs.h"
+
+#if defined(CONFIG_ARM64) && defined(CONFIG_KERNEL_MODE_NEON)
+#include "lz4armv8/lz4accel.h"
+#endif
 #include <linux/init.h>
 #include <linux/module.h>
 #include <linux/kernel.h>
@@ -460,6 +464,33 @@ _output_error:
 int LZ4_decompress_safe(const char *source, char *dest,
 	int compressedSize, int maxDecompressedSize)
 {
+#ifdef __ARCH_HAS_LZ4_ACCELERATOR
+	const char *srcPtr = source;
+	char *dstPtr = dest;
+
+	/*
+	 * NEON 汇编一次解一大块，末尾留 LZ4_FAST_MARGIN 给 C 实现收尾，
+	 * 避免汇编批量读写越过输入/输出缓冲区边界。
+	 */
+	if (maxDecompressedSize > LZ4_FAST_MARGIN &&
+	    compressedSize > LZ4_FAST_MARGIN &&
+	    lz4_decompress_accel_enable()) {
+		if (lz4_decompress_asm((uint8_t **)&dstPtr, (uint8_t *)dest,
+				       (uint8_t *)dest + maxDecompressedSize -
+							LZ4_FAST_MARGIN,
+				       (const uint8_t **)&srcPtr,
+				       (const uint8_t *)source + compressedSize -
+							LZ4_FAST_MARGIN,
+				       false) != 0)
+			return -1;
+
+		return LZ4_decompress_generic(srcPtr, dstPtr,
+					      compressedSize - (int)(srcPtr - source),
+					      maxDecompressedSize - (int)(dstPtr - dest),
+					      endOnInputSize, decode_full_block,
+					      noDict, (BYTE *)dest, NULL, 0);
+	}
+#endif
 	return LZ4_decompress_generic(source, dest,
 				      compressedSize, maxDecompressedSize,
 				      endOnInputSize, decode_full_block,
