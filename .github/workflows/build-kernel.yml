@@ -228,6 +228,10 @@ jobs:
           export DO_NOT_STRIP_MODULES=1
           export LC_ALL=C TZ=Asia/Hong_Kong
           export LOCALVERSION_AUTO=n
+          # 关键：LOCALVERSION 必须显式置空。scripts/setlocalversion 在 AUTO 关闭且
+          # LOCALVERSION 未设置时会给版本串追加 git 脏树标记 "+"，导致 UTS 变成
+          # 6.12.69-android16-6-4k+，与厂商模块 vermagic 又不一致（模块再次全被拒）。
+          export LOCALVERSION=""
 
           # GKI 6.12 编译标志（对齐上游 Kokuban CI）
           # -DKSU_NO_PREINIT 必须全局生效：补丁在 fs/exec.c 里用 #ifndef KSU_NO_PREINIT

@@ -1741,3 +1741,34 @@ static noinline void __init kernel_init_freeable(void)
 
 	integrity_load_keys();
 }
+
+/*
+ * === pandora bootlog dumper ===
+ * 每 10 秒把内核环形缓冲快照写入 pstore/ramoops 的 console 区
+ * （DT: /reserved-memory/ramoops-region @ 0xff400000, 2 MiB, console-size 1 MiB），
+ * 用于"卡第一屏"这类没有 panic 的挂起场景下事后取回 dmesg。
+ * 只在前 240 秒 / 24 次内工作，之后自动停止，开销可忽略。
+ */
+#include <linux/kmsg_dump.h>
+#include <linux/workqueue.h>
+
+static int bootlog_dumps_left = 24;
+static struct delayed_work bootlog_dump_work;
+
+static void bootlog_dump_fn(struct work_struct *work)
+{
+	if (bootlog_dumps_left <= 0)
+		return;
+	kmsg_dump(KMSG_DUMP_PANIC);
+	if (--bootlog_dumps_left > 0)
+		schedule_delayed_work(&bootlog_dump_work, 10 * HZ);
+}
+
+static int __init bootlog_dump_init(void)
+{
+	INIT_DELAYED_WORK(&bootlog_dump_work, bootlog_dump_fn);
+	schedule_delayed_work(&bootlog_dump_work, 8 * HZ);
+	pr_info("bootlog: periodic pstore dump enabled (24 x 10s)\n");
+	return 0;
+}
+late_initcall(bootlog_dump_init);
