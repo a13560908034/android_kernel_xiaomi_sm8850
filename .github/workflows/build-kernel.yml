@@ -43,7 +43,7 @@ jobs:
 
       # ---- KernelSU（官方 tiann/KernelSU）----
       KSU_REPO: tiann/KernelSU
-      KSU_REF: main
+      KSU_REF: a142d89611cdc1accbb633da050fee30673f4a2b
 
       # ---- SUSFS（susfs4ksu，锁定 commit）----
       SUSFS_REPO: https://gitlab.com/simonpunk/susfs4ksu.git
@@ -109,9 +109,13 @@ jobs:
           set -e
 
           # ---------- 1. 克隆官方 KernelSU 并接入 drivers ----------
+          # 按 commit 拉取（git clone -b 只认分支/标签，不认 sha）
           if [ ! -d KernelSU ]; then
-            git clone --depth 1 -b "$KSU_REF" "https://github.com/$KSU_REPO" KernelSU
+            git clone --depth 1 "https://github.com/$KSU_REPO" KernelSU
+            git -C KernelSU fetch --depth=1 origin "$KSU_REF"
+            git -C KernelSU checkout --detach "$KSU_REF"
           fi
+          echo "KernelSU at: $(git -C KernelSU rev-parse HEAD)"
           # 不建符号链接；补丁打完后实体拷入 drivers/kernelsu，避免 out/ 相对路径经 symlink 断裂
           grep -q 'kernelsu' drivers/Makefile || printf 'obj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
           grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig \
