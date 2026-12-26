@@ -186,6 +186,12 @@ jobs:
           pat = re.compile(r'^\s*#?\s*(CONFIG_KSU(?:_SUSFS\w*)?)\b')
           kept = [ln for ln in p.read_text().splitlines() if not pat.match(ln)]
           kept += [f"{k}={v}" for k, v in want.items()]
+          # 固定内核版本串：与官方 boot 的 UTS 和 463 个厂商模块 vermagic 完全一致
+          vpat = re.compile(r'^\s*#?\s*CONFIG_LOCALVERSION(_AUTO)?\b')
+          kept = [ln for ln in kept if not vpat.match(ln)]
+          kept += ['CONFIG_LOCALVERSION="-android16-6-4k"', '# CONFIG_LOCALVERSION_AUTO is not set']
+          print("=== UTS release pin ===")
+          print('CONFIG_LOCALVERSION="-android16-6-4k"'); print('# CONFIG_LOCALVERSION_AUTO is not set')
           p.write_text("\n".join(kept) + "\n")
           print("=== KSU / SUSFS defconfig ===")
           for ln in kept:
