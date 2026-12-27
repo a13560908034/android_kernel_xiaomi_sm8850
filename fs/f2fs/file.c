@@ -2869,7 +2869,7 @@ do_more:
 			ret = -EAGAIN;
 		goto out;
 	}
-	range->start += CAP_BLKS_PER_SEC(F2FS_I_SB(inode));
+	range->start += CAP_BLKS_PER_SEC(F2FS_I_SB(file_inode(filp)));
 	if (range->start <= end)
 		goto do_more;
 out:
