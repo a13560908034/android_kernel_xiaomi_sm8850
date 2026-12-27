@@ -1116,7 +1116,7 @@ int f2fs_setattr(struct mnt_idmap *idmap, struct dentry *dentry,
 			 * pinned file.
 			 */
 			else if (!IS_ALIGNED(attr->ia_size,
-				F2FS_BLK_TO_BYTES(CAP_BLKS_PER_SEC(sbi))))
+				F2FS_BLK_TO_BYTES(CAP_BLKS_PER_SEC(F2FS_I_SB(inode)))))
 				return -EINVAL;
 		}
 	}
@@ -1920,7 +1920,7 @@ static int f2fs_expand_inode_data(struct inode *inode, loff_t offset,
 		return 0;
 
 	if (f2fs_is_pinned_file(inode)) {
-		block_t sec_blks = CAP_BLKS_PER_SEC(sbi);
+		block_t sec_blks = CAP_BLKS_PER_SEC(F2FS_I_SB(inode));
 		block_t sec_len;
 
 		if (map.m_lblk % sec_blks) {
@@ -2869,7 +2869,7 @@ do_more:
 			ret = -EAGAIN;
 		goto out;
 	}
-	range->start += CAP_BLKS_PER_SEC(sbi);
+	range->start += CAP_BLKS_PER_SEC(F2FS_I_SB(inode));
 	if (range->start <= end)
 		goto do_more;
 out:
@@ -3001,7 +3001,7 @@ static int f2fs_defragment_range(struct f2fs_sb_info *sbi,
 		goto out;
 	}
 
-	sec_num = DIV_ROUND_UP(total, CAP_BLKS_PER_SEC(sbi));
+	sec_num = DIV_ROUND_UP(total, CAP_BLKS_PER_SEC(F2FS_I_SB(inode)));
 
 	/*
 	 * make sure there are enough free section for LFS allocation, this can
