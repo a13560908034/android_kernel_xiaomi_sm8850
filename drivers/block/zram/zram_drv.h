@@ -18,6 +18,8 @@
 #include <linux/rwsem.h>
 #include <linux/zsmalloc.h>
 #include <linux/crypto.h>
+#include <linux/completion.h>
+#include <linux/refcount.h>
 
 #if IS_ENABLED(CONFIG_ZRAM_ANDROID_IOCTL)
 #include <linux/xarray.h>
@@ -106,6 +108,8 @@ struct zram_stats {
 #define ZRAM_MAX_COMPS	1U
 #endif
 
+struct crystal_sddc;
+
 struct zram {
 	struct zram_table_entry *table;
 	struct zs_pool *mem_pool;
@@ -148,9 +152,33 @@ struct zram {
 	struct dentry *debugfs_dir;
 #endif
 	atomic_t pp_in_progress;
+
+	/*
+	 * Crystal SDDC similar-page delta manager (LZ4KDS only).  Slots that
+	 * hold a REF/ALIAS/DELTA object are owned by sddc and must not be
+	 * freed with zs_free() by the generic zram paths.
+	 */
+	struct crystal_sddc *sddc;
+	spinlock_t sddc_lock;
+	struct mutex sddc_lifecycle_lock;
+
+	/* Keeps SDDC workers from touching a zram device after it is removed. */
+	refcount_t refcount;
+	struct completion unref_completion;
 };
 
 bool init_done(struct zram *zram);
+
+static inline bool zram_try_get(struct zram *zram)
+{
+	return zram && refcount_inc_not_zero(&zram->refcount);
+}
+
+static inline void zram_put(struct zram *zram)
+{
+	if (zram && refcount_dec_and_test(&zram->refcount))
+		complete(&zram->unref_completion);
+}
 
 #if defined CONFIG_ZRAM_WRITEBACK || defined CONFIG_ZRAM_MULTI_COMP
 

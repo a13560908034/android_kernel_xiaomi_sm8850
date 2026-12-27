@@ -20,6 +20,7 @@
 #include "backend_deflate.h"
 #include "backend_842.h"
 #include "backend_lz4kd.h"
+#include "backend_lz4kds.h"
 
 static const struct zcomp_ops *backends[] = {
 #if IS_ENABLED(CONFIG_ZRAM_BACKEND_LZO)
@@ -44,6 +45,9 @@ static const struct zcomp_ops *backends[] = {
 #if IS_ENABLED(CONFIG_ZRAM_BACKEND_LZ4KD)
 	&backend_lz4kd,
 #endif
+#if IS_ENABLED(CONFIG_ZRAM_BACKEND_LZ4KDS)
+	&backend_lz4kds,
+#endif
 	NULL
 };
 
@@ -59,6 +63,7 @@ static int zcomp_strm_init(struct zcomp *comp, struct zcomp_strm *zstrm)
 {
 	int ret;
 
+	zstrm->ctx.ops = comp->ops;
 	ret = comp->ops->create_ctx(comp->params, &zstrm->ctx);
 	if (ret)
 		return ret;
@@ -152,6 +157,60 @@ int zcomp_decompress(struct zcomp *comp, struct zcomp_strm *zstrm,
 	};
 
 	return comp->ops->decompress(comp->params, &zstrm->ctx, &req);
+}
+
+bool zcomp_supports_delta(struct zcomp *comp)
+{
+	return comp && comp->ops && comp->ops->compress_delta &&
+	       comp->ops->decompress_delta;
+}
+
+int zcomp_compress_delta(struct zcomp_strm *zstrm, const void *ref,
+			 unsigned int ref_len, const void *src,
+			 unsigned int src_len, unsigned int *dst_len,
+			 unsigned int out_limit)
+{
+	const struct zcomp_ops *ops = zstrm->ctx.ops;
+
+	if (!ops || !ops->compress_delta)
+		return -EOPNOTSUPP;
+
+	*dst_len = 2 * PAGE_SIZE;
+	return ops->compress_delta(&zstrm->ctx, ref, ref_len, src, src_len,
+				   zstrm->buffer, dst_len, out_limit);
+}
+
+int zcomp_decompress_delta(struct zcomp_strm *zstrm, const void *src,
+			   unsigned int src_len, const void *ref,
+			   unsigned int ref_len, void *dst,
+			   unsigned int *dst_len)
+{
+	const struct zcomp_ops *ops = zstrm->ctx.ops;
+
+	if (!ops || !ops->decompress_delta)
+		return -EOPNOTSUPP;
+
+	return ops->decompress_delta(&zstrm->ctx, src, src_len, ref, ref_len,
+				     dst, dst_len);
+}
+
+int zcomp_decompress_delta_borrowed(struct zcomp_strm *zstrm, const void *src,
+				    unsigned int src_len, const void *ref,
+				    unsigned int ref_len, const void **restored,
+				    unsigned int *restored_len)
+{
+	const struct zcomp_ops *ops = zstrm->ctx.ops;
+
+	if (!restored || !restored_len)
+		return -EINVAL;
+
+	*restored = NULL;
+	*restored_len = PAGE_SIZE;
+	if (!ops || !ops->decompress_delta_borrowed)
+		return -EOPNOTSUPP;
+
+	return ops->decompress_delta_borrowed(&zstrm->ctx, src, src_len, ref,
+					      ref_len, restored, restored_len);
 }
 
 int zcomp_cpu_up_prepare(unsigned int cpu, struct hlist_node *node)

@@ -52,11 +52,32 @@ config ZRAM_BACKEND_LZ4KD
 	  and decoder are bundled into the zram backend; no external crypto
 	  compression library is selected.
 
+config ZRAM_BACKEND_LZ4KDS
+	bool "lz4kds compression support (LZ4KD + Crystal SDDC)"
+	depends on ZRAM && ZRAM_BACKEND_LZ4KD
+	select CRYSTAL_HYBRIDSWAP_SDDC
+	help
+	  LZ4KDS combines the LZ4KD codec with the Crystal SDDC similar-page
+	  manager. Pages that are highly similar (for example zero filled
+	  pages or runtime snapshots) are stored as ALIAS/DELTA references
+	  that share the zsmalloc object of the page they were derived from,
+	  which saves physical memory on top of plain page compression.
+
+config CRYSTAL_HYBRIDSWAP_SDDC
+	bool "Crystal SDDC similar-page manager"
+	depends on ZRAM
+	help
+	  Core similar-page (same-page/delta) manager used by the lz4kds zram
+	  backend.  It keeps a reference object per stored page and rewrites
+	  later similar writes into REF/ALIAS/DELTA slots.  Build this only
+	  together with CONFIG_ZRAM_BACKEND_LZ4KDS.
+
 config ZRAM_BACKEND_FORCE_LZO
 	depends on ZRAM
 	def_bool !ZRAM_BACKEND_LZ4 && !ZRAM_BACKEND_LZ4HC && \
 		!ZRAM_BACKEND_ZSTD && !ZRAM_BACKEND_DEFLATE && \
-		!ZRAM_BACKEND_842 && !ZRAM_BACKEND_LZ4KD
+		!ZRAM_BACKEND_842 && !ZRAM_BACKEND_LZ4KD && \
+		!ZRAM_BACKEND_LZ4KDS
 
 config ZRAM_BACKEND_LZO
 	bool "lzo and lzo-rle compression support" if !ZRAM_BACKEND_FORCE_LZO
@@ -102,6 +123,10 @@ config ZRAM_DEF_COMP_LZ4KD
 	bool "lz4kd"
 	depends on ZRAM_BACKEND_LZ4KD
 
+config ZRAM_DEF_COMP_LZ4KDS
+	bool "lz4kds"
+	depends on ZRAM_BACKEND_LZ4KDS
+
 endchoice
 
 config ZRAM_DEF_COMP
@@ -115,6 +140,7 @@ config ZRAM_DEF_COMP
 	default "deflate" if ZRAM_DEF_COMP_DEFLATE
 	default "842" if ZRAM_DEF_COMP_842
 	default "lz4kd" if ZRAM_DEF_COMP_LZ4KD
+	default "lz4kds" if ZRAM_DEF_COMP_LZ4KDS
 	default "unset-value"
 
 config ZRAM_WRITEBACK
