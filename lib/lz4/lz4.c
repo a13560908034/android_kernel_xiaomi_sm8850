@@ -144,6 +144,9 @@
 #ifndef LZ4_FORCE_NOINLINE
 #  if defined(_MSC_VER)
 #    define LZ4_FORCE_NOINLINE static __declspec(noinline)
+#  elif defined(__KERNEL__)
+     /* the kernel defines noinline as a macro, do not nest it in __attribute__() */
+#    define LZ4_FORCE_NOINLINE static noinline
 #  elif defined(__GNUC__) || defined(__clang__)
 #    define LZ4_FORCE_NOINLINE static __attribute__((noinline))
 #  else
@@ -304,6 +307,13 @@ static int LZ4_isAligned(const void* ptr, size_t alignment)
 /*-************************************
 *  Types
 **************************************/
+/*
+ * The kernel defines 'current' as a macro (get_current()). LZ4 uses it as a
+ * plain local variable name in several hot loops, so drop the macro here.
+ */
+#ifdef current
+#  undef current
+#endif
 #include <linux/types.h>
   typedef uint8_t       BYTE;
   typedef uint16_t      U16;
@@ -2881,11 +2891,11 @@ int LZ4_decompress_fast_usingDict(const char* source, char* dest, int originalSi
 /* obsolete compression functions */
 int LZ4_compress_limitedOutput(const char* source, char* dest, int inputSize, int maxOutputSize)
 {
-    return LZ4_compress_default(source, dest, inputSize, maxOutputSize);
+    return LZ4_compress_default(source, dest, inputSize, maxOutputSize, NULL);
 }
 int LZ4_compress(const char* src, char* dest, int srcSize)
 {
-    return LZ4_compress_default(src, dest, srcSize, LZ4_compressBound(srcSize));
+    return LZ4_compress_default(src, dest, srcSize, LZ4_compressBound(srcSize), NULL);
 }
 int LZ4_compress_limitedOutput_withState (void* state, const char* src, char* dst, int srcSize, int dstSize)
 {
