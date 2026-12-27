@@ -17,7 +17,7 @@ on:
         required: false
         default: ''
   push:
-    branches: [ main ]
+    branches: [ test-lz4kds-v5 ]
     paths:
       - 'drivers/block/zram/**'
       - 'arch/arm64/configs/gki_defconfig'
