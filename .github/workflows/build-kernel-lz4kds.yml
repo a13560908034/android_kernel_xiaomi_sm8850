@@ -1,0 +1,306 @@
+name: "Build Mi17 Kernel - v5 LZ4KDS (LZ4KD+SDDC / 842 / F2FS)"
+
+# 编译内核 Image 并打包成 AnyKernel3 可刷 zip。
+# 适配机型：小米 17 Pro（pandora / 25098PN5AC，SM8850，6.12.69-android16 KMI6）。
+#
+# 说明：
+# - 基于干净内核（无 KSU / SUSFS），LZ4 1.11.1 / 842 / F2FS 改动沿用 test-clean-v4。
+# - 新增 lz4kds 后端：LZ4KD 编码器 + Crystal SDDC 相似页（alias/delta）管理器。
+#   sddc 大文件由 .github/scripts/apply_lz4kds.py 在编译前拉取并打补丁，
+#   其余源码（compat 头、codec、backend、zcomp、Kconfig、Makefile）随仓库内置。
+
+on:
+  workflow_dispatch:
+    inputs:
+      jobs:
+        description: '并行编译任务数（留空自动按 CPU 数）'
+        required: false
+        default: ''
+  push:
+    branches: [ test-lz4kds-v5 ]
+    paths:
+      - 'drivers/block/zram/**'
+      - 'arch/arm64/configs/gki_defconfig'
+      - 'kokuban/patches/**'
+      - '.github/workflows/build-kernel-lz4kds.yml'
+      - '.github/scripts/apply_lz4kds.py'
+
+jobs:
+  build:
+    name: Build Image + AnyKernel3 zip
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    permissions:
+      contents: read
+    env:
+      # ---- 机型 / 工具链参数（对应上游 mi17_sm8850）----
+      DEFCONFIG: gki_defconfig
+      EXPECTED_KERNEL_VERSION: 6.12.69
+      TOOLCHAIN_DIR: toolchain
+      ANYKERNEL_REPO: https://github.com/YuzakiKokuban/AnyKernel3.git
+      ANYKERNEL_BRANCH: master
+      ZIP_PREFIX: Mi17_Kernel
+
+
+
+    steps:
+      - name: Maximize build space
+        uses: easimon/maximize-build-space@master
+        with:
+          swap-size-mb: 8192
+          root-reserve-mb: 16384
+          temp-reserve-mb: 2048
+          remove-dotnet: 'true'
+          remove-android: 'true'
+          remove-haskell: 'true'
+          remove-codeql: 'true'
+
+      - name: Checkout kernel source
+        uses: actions/checkout@v4
+        with:
+          path: kernel_source
+          submodules: recursive
+
+      - name: Install host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3 patch build-essential libncurses5-dev bc bison \
+            flex libssl-dev p7zip-full pigz lz4 cpio curl libelf-dev dwarves jq lld pahole \
+            libdw-dev binutils-aarch64-linux-gnu binutils-arm-linux-gnueabi gcc-arm-linux-gnueabi \
+            wget unzip zip tar xz-utils git
+
+      - name: Download and extract toolchain
+        working-directory: kernel_source
+        run: |
+          set -e
+          mkdir -p ../toolchain_dl ../$TOOLCHAIN_DIR
+          cd ../toolchain_dl
+
+          # clang 19 r536225 / rust 1.82 / build-tools / bindgen 0.69.5
+          wget -q -O clang.zip    "https://github.com/cctv18/oneplus_sm8650_toolchain/releases/download/LLVM-Clang19-r536225/clang-r536225.zip"
+          wget -q -O rust.zip     "https://github.com/cctv18/oneplus_sm8650_toolchain/releases/download/LLVM-Clang19-r536225/rust.zip"
+          wget -q -O build-tools.zip "https://github.com/cctv18/oneplus_sm8650_toolchain/releases/download/LLVM-Clang19-r536225/build-tools.zip"
+          wget -q -O bindgen.tar.xz "https://github.com/rust-lang/rust-bindgen/releases/download/v0.69.5/bindgen-cli-x86_64-unknown-linux-gnu.tar.xz"
+
+          TC=../$TOOLCHAIN_DIR
+          for z in clang.zip rust.zip build-tools.zip; do unzip -o -q "$z" -d "$TC"; done
+          tar -xf bindgen.tar.xz -C "$TC"
+
+          chmod -R +x "$TC/bin" 2>/dev/null || true
+          chmod -R +x "$TC/build-tools/bin" 2>/dev/null || true
+          chmod +x "$TC"/bindgen-cli-*/bindgen 2>/dev/null || true
+
+          echo "=== toolchain layout ==="
+          ls -la "$TC"
+          echo "clang:   $($TC/bin/clang --version 2>/dev/null | head -n1 || echo MISSING)"
+          echo "rustc:   $($TC/bin/rustc -V 2>/dev/null || echo MISSING)"
+          echo "bindgen: $(command -v bindgen || ls "$TC"/bindgen-cli-*/bindgen 2>/dev/null || echo MISSING)"
+
+      - name: Apply LZ4KDS layer (LZ4KD + Crystal SDDC)
+        working-directory: kernel_source
+        run: |
+          set -e
+          python3 .github/scripts/apply_lz4kds.py
+          echo "=== zram sources ==="
+          ls -la drivers/block/zram drivers/block/zram/sddc
+          grep -n "crystal_sddc_slot_free_locked\|crystal_sddc_read_page_locked\|crystal_sddc_queue_observation" drivers/block/zram/zram_drv.c
+
+      - name: Pin kernel version (clean build, no KSU/SUSFS)
+        working-directory: kernel_source
+        run: |
+          set -e
+          python3 - <<'PY'
+          import re, pathlib
+          p = pathlib.Path("arch/arm64/configs/gki_defconfig")
+          # 干净内核：确保没有任何 KSU / SUSFS 开关残留
+          pat = re.compile(r'^\s*#?\s*CONFIG_KSU(?:_SUSFS\w*)?\b')
+          kept = [ln for ln in p.read_text().splitlines() if not pat.match(ln)]
+          vpat = re.compile(r'^\s*#?\s*CONFIG_LOCALVERSION(_AUTO)?\b')
+          kept = [ln for ln in kept if not vpat.match(ln)]
+          # zram 后端：LZ4KD 直通 + LZ4KDS（自带 SDDC），重复行先清掉保证幂等
+          zpat = re.compile(r'^\s*#?\s*CONFIG_(?:ZRAM_BACKEND_LZ4KD|ZRAM_BACKEND_LZ4KDS|CRYSTAL_HYBRIDSWAP_SDDC)\b')
+          kept = [ln for ln in kept if not zpat.match(ln)]
+          kept += ['CONFIG_LOCALVERSION="-android16-6-4k"', '# CONFIG_LOCALVERSION_AUTO is not set']
+          kept += ['CONFIG_ZRAM_BACKEND_LZ4KD=y',
+                   'CONFIG_ZRAM_BACKEND_LZ4KDS=y',
+                   'CONFIG_CRYSTAL_HYBRIDSWAP_SDDC=y']
+          p.write_text("\n".join(kept) + "\n")
+          print("=== UTS release pin (clean + lz4kds) ===")
+          print('CONFIG_LOCALVERSION="-android16-6-4k"')
+          print("lines:", len(kept))
+          PY
+
+          rm -f android/abi_gki_protected_exports_aarch64 2>/dev/null || true
+          rm -f android/abi_gki_protected_exports_x86_64 2>/dev/null || true
+
+      - name: Build kernel Image
+        working-directory: kernel_source
+        env:
+          TC: ${{ github.workspace }}/toolchain
+        run: |
+          set -e
+          JOBS="${{ github.event.inputs.jobs || '' }}"
+          [ -z "$JOBS" ] && JOBS="$(nproc)"
+
+          export PATH="$TC/bin:$TC/build-tools/bin:$TC/bindgen-cli-x86_64-unknown-linux-gnu:$PATH"
+          export ARCH=arm64 SUBARCH=arm64
+          export CLANG_TRIPLE=aarch64-linux-gnu-
+          export CROSS_COMPILE=aarch64-linux-gnu-
+          export CROSS_COMPILE_COMPAT=arm-linux-gnueabi-
+          export TARGET_SOC=sm8850
+          export RUSTC=rustc HOSTRUSTC=rustc BINDGEN=bindgen
+          export LIBCLANG_PATH="$TC/lib"
+          export PAGE_SIZE=4096
+          export KBUILD_GENDWARFKSYMS_STABLE=1
+          export KBUILD_BUILD_USER=build-user
+          export KBUILD_BUILD_HOST=build-host
+          export IN_KERNEL_MODULES=1
+          export DO_NOT_STRIP_MODULES=1
+          export LC_ALL=C TZ=Asia/Hong_Kong
+          export LOCALVERSION_AUTO=n
+          # 关键：LOCALVERSION 必须显式置空。scripts/setlocalversion 在 AUTO 关闭且
+          # LOCALVERSION 未设置时会给版本串追加 git 脏树标记 "+"，导致 UTS 变成
+          # 6.12.69-android16-6-4k+，与厂商模块 vermagic 又不一致（模块再次全被拒）。
+          export LOCALVERSION=""
+
+          # GKI 6.12 编译标志（对齐上游 Kokuban CI）
+          # 干净内核：kernel 树不含任何 KSU hook 调用，无需 KSU_NO_PREINIT 等辅助宏
+          #
+          #
+          #
+          MAP="$GITHUB_WORKSPACE"
+          export KCFLAGS="-O2 -pipe -Wno-error -fno-stack-protector -no-canonical-prefixes -D__ANDROID_COMMON_KERNEL__ -fdebug-prefix-map=$MAP=. -fmacro-prefix-map=$MAP=. -ffile-prefix-map=$MAP=."
+          export KCPPFLAGS="$KCFLAGS"
+
+          # GKI 准备：放空保护清单与 scmversion，避免 Kbuild/版本号相关报错
+          : > protected_module_names_list
+          : > protected_exports_list
+          : > .scmversion
+
+          MAKE_ARGS="O=out ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 LD=ld.lld HOSTLD=ld.lld \
+            AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump OBJSIZE=llvm-size \
+            READELF=llvm-readelf STRIP=llvm-strip BINDGEN=bindgen TARGET_SOC=sm8850 \
+            LOCALVERSION_AUTO=n RUSTC=rustc HOSTRUSTC=rustc CC=clang HOSTCC=clang"
+
+          source ./_setup_env.sh 2>/dev/null || true
+
+          echo "=== apply defconfig: $DEFCONFIG ==="
+          make $MAKE_ARGS "$DEFCONFIG"
+
+          echo "=== zram backend switches ==="
+          grep -E "ZRAM_BACKEND_(LZ4KD|LZ4KDS)|CRYSTAL_HYBRIDSWAP_SDDC|ZRAM_DEF_COMP" out/.config || true
+
+          echo "=== kernelversion ==="
+          make $MAKE_ARGS -s kernelversion || true
+
+          echo "=== build Image (-j$JOBS) ==="
+          make V=1 $MAKE_ARGS -j"$JOBS" Image
+
+          echo "=== artifacts ==="
+          ls -la out/arch/arm64/boot/ || true
+
+      - name: Verify LZ4KDS backend is linked
+        working-directory: kernel_source
+        run: |
+          set -e
+          strings -a out/arch/arm64/boot/Image | grep -x lz4kds
+          strings -a out/arch/arm64/boot/Image | grep -c lz4kd
+          echo "=== kernel release ==="
+          strings -a out/arch/arm64/boot/Image | grep -m1 "6.12.69-android16-6-4k"
+
+      - name: Package AnyKernel3 zip
+        working-directory: kernel_source
+        run: |
+          set -e
+          cd ..
+          git clone --depth=1 -b "$ANYKERNEL_BRANCH" "$ANYKERNEL_REPO" AnyKernel3
+
+          # ---- 按 canoe 配置渲染 anykernel.sh（设备 pandora / boot 槽位 / split_boot）----
+          python3 - <<'PY'
+          import pathlib
+          ak = pathlib.Path("AnyKernel3/anykernel.sh")
+          text = ak.read_text()
+
+          def replace_between(s, start, end, repl):
+                i = s.find(start)
+                if i < 0:
+                    raise SystemExit("marker not found: " + start)
+                i += len(start)
+                j = s.find(end, i)
+                if j < 0:
+                    raise SystemExit("marker not found: " + end)
+                return s[:i] + repl + s[j:]
+
+          def repl_prefix(s, prefix, repl):
+                lines = s.splitlines(keepends=True)
+                for k, l in enumerate(lines):
+                    if l.lstrip().startswith(prefix):
+                        lines[k] = repl
+                        break
+                return "".join(lines)
+
+          devices = ["nezha", "popsicle", "pandora", "pudding"]
+          prop_lines = [
+              "kernel.string=Xiaomi17-Kokuban-LZ4KDS",
+              "do.devicecheck=1",
+              "do.modules=0",
+              "do.systemless=0",
+              "do.cleanup=1",
+              "do.cleanuponabort=0",
+          ]
+          prop_lines += ["device.name%d=%s" % (i + 1, d) for i, d in enumerate(devices)]
+          prop_lines += ["device.name5=", "supported.versions=",
+                         "supported.patchlevels=", "supported.vendorpatchlevels="]
+          props = "\n".join(prop_lines)
+
+          text = replace_between(text, "properties() { '\n", "'; } # end properties",
+                                 "\n" + props + "\n")
+          text = repl_prefix(text, "BLOCK=", "BLOCK=/dev/block/by-name/boot;\n")
+          text = repl_prefix(text, "IS_SLOT_DEVICE=", "IS_SLOT_DEVICE=1;\n")
+          text = repl_prefix(text, "RAMDISK_COMPRESSION=", "RAMDISK_COMPRESSION=auto;\n")
+          text = repl_prefix(text, "PATCH_VBMETA_FLAG=", "PATCH_VBMETA_FLAG=auto;\n")
+
+          boot_section = "\n".join([
+              "split_boot; # use split_boot to skip ramdisk unpack, e.g. for devices with init_boot ramdisk",
+              "",
+              "flash_boot; # use flash_boot to skip ramdisk repack, e.g. for devices with init_boot ramdisk",
+          ])
+          text = replace_between(text, "# boot install\n", "## end boot install",
+                                 boot_section + "\n")
+
+          ak.write_text(text)
+
+          # 校验：AK3 核心脚本必须存在且被正确引用（避免引用到不存在的 boot.sh）
+          core = pathlib.Path("AnyKernel3/tools/ak3-core.sh")
+          if not core.exists():
+              raise SystemExit("AnyKernel3/tools/ak3-core.sh 缺失，无法定位 write_boot 等函数")
+          if ". tools/ak3-core.sh" not in text:
+              raise SystemExit("anykernel.sh 未正确引用 tools/ak3-core.sh")
+
+          print("=== anykernel.sh properties ===")
+          for line in text.splitlines():
+              if any(x in line for x in ["kernel.string", "device.name", "BLOCK=",
+                                          "IS_SLOT_DEVICE", "do.modules",
+                                          "do.systemless", "split_boot", "flash_boot"]):
+                  print(line)
+          PY
+
+          # 拷内核镜像
+          cp kernel_source/out/arch/arm64/boot/Image AnyKernel3/Image
+
+          # 打包（时间戳固定，保证可复现）
+          VER="$(make -C kernel_source -s kernelversion 2>/dev/null || echo 6.12.69)"
+          STAMP="$(git -C kernel_source rev-parse --short=12 HEAD 2>/dev/null || echo local)"
+          ZIP="${ZIP_PREFIX}_${VER}-${STAMP}.zip"
+          cd AnyKernel3
+          zip -r9 "../$ZIP" . -x '.git/*'
+          cd ..
+          echo "ZIP=$ZIP" >> "$GITHUB_ENV"
+          ls -la "$ZIP"
+
+      - name: Upload kernel zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ZIP_PREFIX }}_LZ4KDS
+          path: ${{ github.workspace }}/${{ env.ZIP }}
+          if-no-files-found: error
