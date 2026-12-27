@@ -60,6 +60,12 @@ def install_sddc():
                             "zcomp_decompress(comp, zstrm, ")
     if "zcomp_decompress(zstrm, " in sddc_c:
         raise SystemExit("crystal_sddc.c: zcomp_decompress() fix-up incomplete")
+
+    # 6.12 dropped asm/unaligned.h in favour of linux/unaligned.h
+    if sddc_c.count("#include <asm/unaligned.h>") != 1:
+        raise SystemExit("crystal_sddc.c: unexpected asm/unaligned.h include")
+    sddc_c = sddc_c.replace("#include <asm/unaligned.h>",
+                            "#include <linux/unaligned.h>")
     save("sddc/crystal_sddc.c", sddc_c)
 
     codec_c = fetch("crystal_sddc_codec.c")

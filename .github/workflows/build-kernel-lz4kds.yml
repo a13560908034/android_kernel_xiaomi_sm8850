@@ -194,10 +194,19 @@ jobs:
           make $MAKE_ARGS -s kernelversion || true
 
           echo "=== build Image (-j$JOBS) ==="
-          make V=1 $MAKE_ARGS -j"$JOBS" Image
+          set -o pipefail
+          make V=1 $MAKE_ARGS -j"$JOBS" Image 2>&1 | tee ../build.log
 
           echo "=== artifacts ==="
           ls -la out/arch/arm64/boot/ || true
+
+      - name: Upload build log tail on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-tail
+          path: '${{ github.workspace }}/build.log'
+          if-no-files-found: ignore
 
       - name: Verify LZ4KDS backend is linked
         working-directory: kernel_source
