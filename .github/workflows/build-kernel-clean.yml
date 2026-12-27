@@ -1,4 +1,4 @@
-name: Build Mi17 Kernel (Clean: LZ4 1.11.1 + 842 + zram + F2FS)
+name: "Build Mi17 Kernel - Clean (LZ4 1.11.1 + 842 + zram + F2FS)"
 
 # 编译内核 Image 并打包成 AnyKernel3 可刷 zip。
 # 适配机型：小米 17 Pro（pandora / 25098PN5AC，SM8850，6.12.69-android16 KMI6）。
