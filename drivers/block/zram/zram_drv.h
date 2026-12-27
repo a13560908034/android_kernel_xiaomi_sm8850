@@ -57,6 +57,7 @@ enum zram_pageflags {
 	ZRAM_HUGE,	/* Incompressible page */
 	ZRAM_IDLE,	/* not accessed page since last idle marking */
 	ZRAM_INCOMPRESSIBLE, /* none of the algorithms could compress it */
+	ZRAM_UNDER_WB,	/* page is being written back to backing device */
 
 	ZRAM_COMP_PRIORITY_BIT1, /* First bit of comp priority index */
 	ZRAM_COMP_PRIORITY_BIT2, /* Second bit of comp priority index */
@@ -178,6 +179,25 @@ static inline void zram_put(struct zram *zram)
 {
 	if (zram && refcount_dec_and_test(&zram->refcount))
 		complete(&zram->unref_completion);
+}
+
+/*
+ * Slot lock helpers live here (not in zram_drv.c) because the Crystal SDDC
+ * manager in sddc/ has to take exactly the same per-slot spinlock.
+ */
+static inline int zram_slot_trylock(struct zram *zram, u32 index)
+{
+	return spin_trylock(&zram->table[index].lock);
+}
+
+static inline void zram_slot_lock(struct zram *zram, u32 index)
+{
+	spin_lock(&zram->table[index].lock);
+}
+
+static inline void zram_slot_unlock(struct zram *zram, u32 index)
+{
+	spin_unlock(&zram->table[index].lock);
 }
 
 #if defined CONFIG_ZRAM_WRITEBACK || defined CONFIG_ZRAM_MULTI_COMP

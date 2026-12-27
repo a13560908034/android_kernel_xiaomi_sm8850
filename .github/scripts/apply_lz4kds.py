@@ -21,6 +21,7 @@ Pinned upstream: jkHXQ/RMX5010-lz4kds-zram @ b699fcc54c0b (src/sddc)
 """
 
 import pathlib
+import re
 import sys
 import urllib.request
 
@@ -66,6 +67,25 @@ def install_sddc():
         raise SystemExit("crystal_sddc.c: unexpected asm/unaligned.h include")
     sddc_c = sddc_c.replace("#include <asm/unaligned.h>",
                             "#include <linux/unaligned.h>")
+
+    # The vendor manager locks a slot with bit_spin_lock(ZRAM_LOCK); this tree
+    # uses a per-slot spinlock, so route SDDC through the same helpers as
+    # zram_drv.c does (declared in zram_drv.h).
+    sddc_c = sddc_c.replace("\t__acquires(bitlock)\n", "")
+    sddc_c = sddc_c.replace("\t__releases(bitlock)\n", "")
+    if sddc_c.count("ZRAM_LOCK") != 5:
+        raise SystemExit(f"crystal_sddc.c: {sddc_c.count('ZRAM_LOCK')} ZRAM_LOCK")
+    sddc_c = re.sub(
+        r"bit_spin_lock\(ZRAM_LOCK,\s*&zram->table\[index\]\.flags\);",
+        "zram_slot_lock(zram, index);", sddc_c)
+    sddc_c = re.sub(
+        r"bit_spin_unlock\(ZRAM_LOCK,\s*&zram->table\[index\]\.flags\);",
+        "zram_slot_unlock(zram, index);", sddc_c)
+    sddc_c = re.sub(
+        r"bit_spin_trylock\(ZRAM_LOCK,\s*&zram->table\[index\]\.flags\)",
+        "zram_slot_trylock(zram, index)", sddc_c)
+    if "ZRAM_LOCK" in sddc_c or "bit_spin_" in sddc_c:
+        raise SystemExit("crystal_sddc.c: slot lock fix-up incomplete")
     save("sddc/crystal_sddc.c", sddc_c)
 
     codec_c = fetch("crystal_sddc_codec.c")
@@ -84,6 +104,26 @@ def install_sddc():
 # Tabs are written as \t so this file stays free of literal tab characters.
 # ---------------------------------------------------------------------------
 EDITS = [
+    # 0. the slot-lock helpers moved to zram_drv.h so sddc/ can share them
+    (
+        "static int zram_slot_trylock(struct zram *zram, u32 index)\n"
+        "{\n"
+        "\treturn spin_trylock(&zram->table[index].lock);\n"
+        "}\n"
+        "\n"
+        "static void zram_slot_lock(struct zram *zram, u32 index)\n"
+        "{\n"
+        "\tspin_lock(&zram->table[index].lock);\n"
+        "}\n"
+        "\n"
+        "static void zram_slot_unlock(struct zram *zram, u32 index)\n"
+        "{\n"
+        "\tspin_unlock(&zram->table[index].lock);\n"
+        "}\n"
+        "\n",
+        "",
+        1,
+    ),
     # 1. pull in the SDDC API
     (
         '#include "zram_drv.h"\n',
