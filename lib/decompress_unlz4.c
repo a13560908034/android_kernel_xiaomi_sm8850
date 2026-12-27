@@ -7,10 +7,9 @@
 
 #ifdef STATIC
 #define PREBOOT
-#include "lz4/lz4_decompress.c"
-#else
-#include <linux/decompress/unlz4.h>
 #endif
+/* LZ4 1.11.1: the decoder is a normal object (lib/lz4/lz4.o), no source include */
+#include <linux/decompress/unlz4.h>
 #include <linux/types.h>
 #include <linux/lz4.h>
 #include <linux/decompress/mm.h>
